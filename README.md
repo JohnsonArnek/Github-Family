@@ -1,6 +1,6 @@
-# Repo Family
+# Github Family
 
-Repo Family is a tiny CLI for coordinating related Git repositories as one logical project.
+Github Family is a tiny CLI for coordinating related Git repositories as one logical project.
 
 It is built for projects that need separate visibility domains, such as:
 

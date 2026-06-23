@@ -67,7 +67,14 @@ py -m repo_family --help
 
 ## Quick start
 
-Create a manifest:
+Create a new family control repo:
+
+```sh
+rf new my-project --template open-core
+rf new my-project --template public-private-security --github owner/my-project-family --push
+```
+
+Or create a manifest in the current directory:
 
 ```sh
 rf init my-project
@@ -150,6 +157,51 @@ rf pr public private --draft
 ```
 
 ## Commands
+
+### `rf new <name>`
+
+Creates a new repo-family control repo in one step:
+
+```sh
+rf new my-project --template open-core
+```
+
+This creates:
+
+- a target directory
+- `.repo-family.toml`
+- a managed `.gitignore`
+- a local Git repo on `main`
+- an initial commit
+
+Add a GitHub remote:
+
+```sh
+rf new my-project --github owner/my-project-family
+```
+
+If the GitHub repo already exists and SSH auth is configured, push immediately:
+
+```sh
+rf new my-project --github owner/my-project-family --push
+```
+
+If GitHub CLI is installed and authenticated, Repo Family can create the GitHub repo too:
+
+```sh
+rf new my-project --github owner/my-project-family --create-github --push
+```
+
+Useful options:
+
+```sh
+--template public-private
+--template open-core
+--template public-private-security
+--repo-visibility private
+--repo-visibility public
+--no-commit
+```
 
 ### `rf init [name]`
 

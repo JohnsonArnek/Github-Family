@@ -109,6 +109,32 @@ def build_parser() -> argparse.ArgumentParser:
 
     subparsers = parser.add_subparsers(dest="command", required=True)
 
+    new_parser = subparsers.add_parser("new", help="create a new repo-family control repo")
+    new_parser.add_argument("name", help="family name")
+    new_parser.add_argument("--path", help="target directory; defaults to the family name")
+    new_parser.add_argument(
+        "--template",
+        choices=INIT_TEMPLATES,
+        default="public-private",
+        help="starter manifest shape",
+    )
+    new_parser.add_argument("--github", help="GitHub repo as owner/name or a Git URL")
+    new_parser.add_argument(
+        "--create-github",
+        action="store_true",
+        help="create the GitHub repo with gh repo create before adding the remote",
+    )
+    new_parser.add_argument(
+        "--repo-visibility",
+        choices=("private", "public"),
+        default="private",
+        help="visibility for --create-github",
+    )
+    new_parser.add_argument("--push", action="store_true", help="push main to origin after setup")
+    new_parser.add_argument("--no-commit", action="store_true", help="skip the initial Git commit")
+    new_parser.add_argument("--force", action="store_true", help="allow an existing empty target directory")
+    new_parser.set_defaults(func=cmd_new)
+
     init_parser = subparsers.add_parser("init", help="create a repo-family manifest")
     init_parser.add_argument("name", nargs="?", help="family name; defaults to current directory name")
     init_parser.add_argument("--force", action="store_true", help="overwrite an existing manifest")
@@ -316,6 +342,53 @@ def build_parser() -> argparse.ArgumentParser:
     bundle_mark_parser.set_defaults(func=cmd_bundle_mark)
 
     return parser
+
+
+def cmd_new(args: argparse.Namespace) -> int:
+    target = Path(args.path or args.name)
+    if not target.is_absolute():
+        target = Path.cwd() / target
+    target = target.resolve()
+
+    if target.exists() and any(target.iterdir()) and not args.force:
+        raise RfError(f"{target} already exists and is not empty; use --force for an existing empty directory")
+
+    target.mkdir(parents=True, exist_ok=True)
+    manifest_path = target / CONFIG_FILE
+    if manifest_path.exists() and not args.force:
+        raise RfError(f"{manifest_path} already exists; use --force to overwrite it")
+
+    manifest_path.write_text(default_manifest(args.name, args.template), encoding="utf-8")
+    family = load_family_at(target)
+    ignore_entries = update_gitignore(family, family.repos)
+
+    git_initialized = ensure_git_repo(target)
+    committed = False
+    if not args.no_commit:
+        committed = create_initial_commit(target)
+
+    github_remote = None
+    if args.create_github:
+        if not args.github:
+            raise RfError("--create-github requires --github owner/name")
+        github_remote = create_github_repo_with_gh(target, args.github, args.repo_visibility, args.push)
+    elif args.github:
+        github_remote = normalize_github_remote(args.github)
+        ensure_git_remote(target, "origin", github_remote)
+        if args.push:
+            push_result = run(["git", "-C", str(target), "push", "-u", "origin", "main"])
+            if push_result.returncode != 0:
+                raise RfError(push_result.stderr.strip() or push_result.stdout.strip() or "git push failed")
+
+    print(f"created repo family at {target}")
+    print(f"template: {args.template}")
+    print(f"git: {'initialized' if git_initialized else 'already present'}")
+    print(f"commit: {'created' if committed else 'skipped'}")
+    if github_remote:
+        print(f"origin: {github_remote}")
+    if ignore_entries:
+        print(f"ignored child repos: {', '.join(ignore_entries)}")
+    return 0
 
 
 def cmd_init(args: argparse.Namespace) -> int:
@@ -1028,7 +1101,11 @@ def cmd_bundle_mark(args: argparse.Namespace) -> int:
 
 
 def load_family() -> FamilyConfig:
-    root = find_family_root(Path.cwd())
+    return load_family_at(find_family_root(Path.cwd()))
+
+
+def load_family_at(root: Path) -> FamilyConfig:
+    root = root.resolve()
     manifest_path = root / CONFIG_FILE
     data = read_toml(manifest_path)
 
@@ -1295,6 +1372,76 @@ def run_in_cwd(command: list[str], cwd: Path) -> GitResult:
         stdout=process.stdout,
         stderr=process.stderr,
     )
+
+
+def ensure_git_repo(path: Path) -> bool:
+    if (path / ".git").exists():
+        return False
+
+    init_result = run(["git", "-C", str(path), "init"])
+    if init_result.returncode != 0:
+        raise RfError(init_result.stderr.strip() or init_result.stdout.strip() or "git init failed")
+
+    branch_result = run(["git", "-C", str(path), "branch", "-M", "main"])
+    if branch_result.returncode != 0:
+        raise RfError(branch_result.stderr.strip() or branch_result.stdout.strip() or "git branch -M main failed")
+
+    return True
+
+
+def create_initial_commit(path: Path) -> bool:
+    add_result = run(["git", "-C", str(path), "add", "."])
+    if add_result.returncode != 0:
+        raise RfError(add_result.stderr.strip() or add_result.stdout.strip() or "git add failed")
+
+    staged = run(["git", "-C", str(path), "diff", "--cached", "--quiet"])
+    if staged.returncode == 0:
+        return False
+    if staged.returncode not in {0, 1}:
+        raise RfError(staged.stderr.strip() or staged.stdout.strip() or "git diff --cached failed")
+
+    commit_result = run(["git", "-C", str(path), "commit", "-m", "Initial repo family control repo"])
+    if commit_result.returncode != 0:
+        raise RfError(commit_result.stderr.strip() or commit_result.stdout.strip() or "git commit failed")
+    return True
+
+
+def normalize_github_remote(value: str) -> str:
+    if value.startswith("git@") or value.startswith("https://") or value.startswith("ssh://"):
+        return value
+    if "/" not in value:
+        raise RfError("--github must be owner/name or a Git URL")
+    return f"git@github.com:{value}.git"
+
+
+def ensure_git_remote(path: Path, name: str, url: str) -> None:
+    existing = run(["git", "-C", str(path), "remote", "get-url", name])
+    if existing.returncode == 0:
+        set_result = run(["git", "-C", str(path), "remote", "set-url", name, url])
+        if set_result.returncode != 0:
+            raise RfError(set_result.stderr.strip() or set_result.stdout.strip() or f"git remote set-url {name} failed")
+        return
+
+    add_result = run(["git", "-C", str(path), "remote", "add", name, url])
+    if add_result.returncode != 0:
+        raise RfError(add_result.stderr.strip() or add_result.stdout.strip() or f"git remote add {name} failed")
+
+
+def create_github_repo_with_gh(path: Path, repo: str, visibility: str, push: bool) -> str:
+    if shutil.which("gh") is None:
+        raise RfError("gh is not installed; install GitHub CLI or omit --create-github")
+    if "/" not in repo or repo.startswith(("git@", "https://", "ssh://")):
+        raise RfError("--create-github requires --github owner/name")
+
+    command = ["gh", "repo", "create", repo, f"--{visibility}", "--source", str(path), "--remote", "origin"]
+    if push:
+        command.append("--push")
+
+    result = run_in_cwd(command, path)
+    if result.returncode != 0:
+        raise RfError(result.stderr.strip() or result.stdout.strip() or "gh repo create failed")
+
+    return normalize_github_remote(repo)
 
 
 def handle_unavailable_repo(state: RepoState, action: str) -> int:

@@ -17,6 +17,10 @@ class CliTests(unittest.TestCase):
     def run_rf(self, cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
         env = os.environ.copy()
         env["PYTHONPATH"] = str(SRC)
+        env.setdefault("GIT_AUTHOR_NAME", "Test User")
+        env.setdefault("GIT_AUTHOR_EMAIL", "test@example.com")
+        env.setdefault("GIT_COMMITTER_NAME", "Test User")
+        env.setdefault("GIT_COMMITTER_EMAIL", "test@example.com")
         return subprocess.run(
             [sys.executable, "-m", "repo_family", *args],
             cwd=cwd,
@@ -85,6 +89,32 @@ visibility = "public"
             self.assertIn("[domains.private.security]", manifest_text)
             self.assertIn("[repos.security]", manifest_text)
             self.assertIn('visibility = "security"', manifest_text)
+
+    def test_new_creates_control_repo_with_initial_commit(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            cwd = Path(temp)
+
+            result = self.run_rf(cwd, "new", "demo", "--template", "open-core")
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            target = cwd / "demo"
+            self.assertTrue((target / ".git").exists())
+            self.assertTrue((target / ".repo-family.toml").exists())
+            self.assertIn("/public/", (target / ".gitignore").read_text(encoding="utf-8"))
+            log = self.run_git(target, "log", "-1", "--pretty=%s")
+            self.assertEqual(log.stdout.strip(), "Initial repo family control repo")
+            branch = self.run_git(target, "branch", "--show-current")
+            self.assertEqual(branch.stdout.strip(), "main")
+
+    def test_new_configures_github_remote_without_push(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            cwd = Path(temp)
+
+            result = self.run_rf(cwd, "new", "demo", "--github", "JohnsonArnek/Github-Family")
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            remote = self.run_git(cwd / "demo", "remote", "get-url", "origin")
+            self.assertEqual(remote.stdout.strip(), "git@github.com:JohnsonArnek/Github-Family.git")
 
     def test_status_reports_optional_missing_repo(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
